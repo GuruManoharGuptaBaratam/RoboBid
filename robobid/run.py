@@ -1,0 +1,3 @@
+"""Run the RoboBid API: python -m robobid.run"""
+import uvicorn
+if __name__ == '__main__': uvicorn.run('robobid.service:app', host='0.0.0.0', port=8000, reload=True)
