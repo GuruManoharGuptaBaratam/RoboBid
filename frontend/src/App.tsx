@@ -245,6 +245,16 @@ export default function App() {
     (t: any) => t.id === selected?.id
   );
 
+  const hasPendingRoutes = (liveState?.robots ?? []).some(
+    (r: any) => r.route?.length > 0
+  );
+
+  const simStatus = liveState?.running
+    ? 'RUNNING'
+    : hasPendingRoutes
+      ? 'PAUSED'
+      : 'READY';
+
   return (
     <main className="shell">
 
@@ -300,27 +310,55 @@ export default function App() {
               <div className="panel-head">
                 <h3>Scenario controls</h3>
 
-                <span className="status">
-                  {liveState?.running ? 'RUNNING' : 'READY'}
+                <span
+                  className={`status ${
+                    liveState?.running
+                      ? 'status-running'
+                      : hasPendingRoutes
+                        ? 'status-paused'
+                        : ''
+                  }`}
+                >
+                  {simStatus}
                 </span>
               </div>
 
               <button
-                className="primary full"
+                className={`full ${
+                  liveState?.running ? 'pause-btn' : 'primary'
+                }`}
                 onClick={() =>
-                  act(() => api('/api/simulation/start', {}))
+                  act(() =>
+                    api(
+                      liveState?.running
+                        ? '/api/simulation/pause'
+                        : '/api/simulation/start',
+                      {}
+                    )
+                  )
                 }
               >
-                ▶ Start simulation
+                {liveState?.running
+                  ? '⏸ Pause simulation'
+                  : hasPendingRoutes
+                    ? '▶ Unpause / Resume simulation'
+                    : '▶ Start simulation'}
               </button>
 
               <div className="button-row">
                 <button
                   onClick={() =>
-                    act(() => api('/api/simulation/pause', {}))
+                    act(() =>
+                      api(
+                        liveState?.running
+                          ? '/api/simulation/pause'
+                          : '/api/simulation/start',
+                        {}
+                      )
+                    )
                   }
                 >
-                  Pause
+                  {liveState?.running ? '⏸ Pause' : '▶ Unpause'}
                 </button>
 
                 <button
@@ -519,29 +557,45 @@ export default function App() {
 
             {/* Fleet overview */}
             <section className="panel">
-              <h3>Fleet overview</h3>
+              <h3>Fleet overview ({state?.robots?.length ?? 0})</h3>
 
               {(state?.robots ?? []).map((r: any) => (
-                <button
-                  className={`robot-row ${
+                <div
+                  className={`robot-card-row ${
                     selected?.id === r.id ? 'chosen' : ''
                   }`}
                   key={r.id}
-                  onClick={() =>
-                    setSelected({ kind: 'robot', id: r.id })
-                  }
                 >
-                  <span className="robot-chip">{r.id}</span>
+                  <button
+                    className="robot-card-select"
+                    onClick={() =>
+                      setSelected({ kind: 'robot', id: r.id })
+                    }
+                  >
+                    <span className="robot-chip">{r.id}</span>
 
-                  <span>
-                    <b>{r.status}</b>
-                    <small>
-                      {r.workload} route stops · {r.payload}/{r.capacity} kg
-                    </small>
-                  </span>
+                    <span>
+                      <b>{r.status}</b>
+                      <small>
+                        {r.workload} stops · {r.payload}/{r.capacity} kg
+                      </small>
+                    </span>
 
-                  <strong>{Math.round(r.battery_pct)}%</strong>
-                </button>
+                    <strong>{Math.round(r.battery_pct)}%</strong>
+                  </button>
+
+                  <button
+                    className="delete-icon-btn"
+                    title={`Remove robot ${r.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (selected?.id === r.id) setSelected(null);
+                      act(() => api(`/api/robots/${r.id}/delete`, {}));
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
               ))}
 
               {!state?.robots?.length && (
@@ -549,6 +603,62 @@ export default function App() {
                   No robots yet. Add one to begin.
                 </p>
               )}
+            </section>
+
+            {/* Tasks overview */}
+            <section className="panel">
+              <h3>Warehouse tasks ({state?.tasks?.length ?? 0})</h3>
+
+              <div className="task-list">
+                {(state?.tasks ?? []).map((t: any) => (
+                  <div
+                    className={`task-card-row ${
+                      selected?.id === t.id ? 'chosen' : ''
+                    }`}
+                    key={t.id}
+                  >
+                    <button
+                      className="task-card-select"
+                      onClick={() =>
+                        setSelected({ kind: 'task', id: t.id })
+                      }
+                    >
+                      <span className={`task-badge status-${t.status}`}>
+                        {t.id}
+                      </span>
+
+                      <span>
+                        <b>{t.status}</b>
+                        <small>
+                          ({t.px},{t.py}) → ({t.dx},{t.dy}) · {t.payload} kg
+                        </small>
+                      </span>
+
+                      {t.robot && (
+                        <small className="assigned-bot">{t.robot}</small>
+                      )}
+                    </button>
+
+                    <button
+                      className="delete-icon-btn"
+                      title={`Remove task ${t.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (selected?.id === t.id) setSelected(null);
+                        act(() => api(`/api/tasks/${t.id}/delete`, {}));
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+
+                {!state?.tasks?.length && (
+                  <p className="muted">
+                    No tasks yet. Create one to begin.
+                  </p>
+                )}
+              </div>
             </section>
           </aside>
 
@@ -641,6 +751,80 @@ export default function App() {
                       <b>{selectedRobot.status}</b>
                     </div>
                   </div>
+
+                  <div className="inspector-actions">
+                    <h4>Modify Robot {selectedRobot.id}</h4>
+
+                    <label>
+                      Battery level: <strong>{Math.round(selectedRobot.battery_pct)}%</strong>
+                    </label>
+
+                    <div className="button-row">
+                      <button
+                        onClick={() =>
+                          act(() =>
+                            api(`/api/robots/${selectedRobot.id}/update`, {
+                              recharge: true,
+                            })
+                          )
+                        }
+                      >
+                        ⚡ Recharge 100%
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          act(() =>
+                            api(`/api/robots/${selectedRobot.id}/update`, {
+                              battery_pct: 50,
+                            })
+                          )
+                        }
+                      >
+                        Set 50%
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          act(() =>
+                            api(`/api/robots/${selectedRobot.id}/update`, {
+                              battery_pct: 20,
+                            })
+                          )
+                        }
+                      >
+                        Set 20%
+                      </button>
+                    </div>
+
+                    <input
+                      type="range"
+                      min="5"
+                      max="100"
+                      value={Math.round(selectedRobot.battery_pct)}
+                      style={{ marginTop: '8px' }}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        act(() =>
+                          api(`/api/robots/${selectedRobot.id}/update`, {
+                            battery_pct: val,
+                          })
+                        );
+                      }}
+                    />
+
+                    <button
+                      className="full danger"
+                      style={{ marginTop: '12px' }}
+                      onClick={() => {
+                        const rid = selectedRobot.id;
+                        setSelected(null);
+                        act(() => api(`/api/robots/${rid}/delete`, {}));
+                      }}
+                    >
+                      🗑 Remove Robot {selectedRobot.id}
+                    </button>
+                  </div>
                 </>
               ) : selectedTask ? (
                 <>
@@ -660,6 +844,18 @@ export default function App() {
                   <p>
                     Assigned robot: {selectedTask.robot ?? '—'}
                   </p>
+
+                  <button
+                    className="full danger"
+                    style={{ marginTop: '14px' }}
+                    onClick={() => {
+                      const tid = selectedTask.id;
+                      setSelected(null);
+                      act(() => api(`/api/tasks/${tid}/delete`, {}));
+                    }}
+                  >
+                    🗑 Remove Task {selectedTask.id}
+                  </button>
                 </>
               ) : (
                 <div className="stat-grid">

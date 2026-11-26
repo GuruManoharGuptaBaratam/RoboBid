@@ -28,6 +28,12 @@ class RobotIn(BaseModel):
     reserve: float | None = Field(None, ge=0, le=300)
     x: int | None = None
     y: int | None = None
+
+class RobotUpdateIn(BaseModel):
+    battery_pct: float | None = Field(None, ge=0, le=100)
+    capacity: int | None = Field(None, ge=1, le=20)
+    recharge: bool | None = False
+
 class TaskIn(BaseModel):
     px: int; py: int; dx: int; dy: int
     payload: int = Field(1, ge=1, le=8)
@@ -172,6 +178,64 @@ def add_robot(data:RobotIn):
     rid=f"R{len(S.robots)+1}"; res=data.reserve if data.reserve is not None else RESERVE; r=Robot(rid,pos,battery=BATTERY_CAPACITY*data.battery_pct/100,reserve=res,capacity=PAYLOAD_CAPACITY,speed=SPEED,energy_per_distance=ENERGY_PER_CELL)
     S.robots.append(r); S.event('robot_added',robot_id=rid,location=pos,battery=r.battery)
     return snapshot()
+
+@app.delete('/api/robots/{robot_id}')
+@app.post('/api/robots/{robot_id}/delete')
+def delete_robot(robot_id: str):
+    r = next((rob for rob in S.robots if rob.id == robot_id), None)
+    if not r:
+        raise HTTPException(404, f"Robot {robot_id} not found")
+
+    # Collect tasks affected by removing this robot
+    affected_tasks: list[str] = []
+    for stop in r.route:
+        if stop.task_id not in affected_tasks and S.status.get(stop.task_id) != 'completed':
+            affected_tasks.append(stop.task_id)
+    for tid in r.onboard:
+        if tid not in affected_tasks and S.status.get(tid) != 'completed':
+            affected_tasks.append(tid)
+
+    S.robots.remove(r)
+    S.event('robot_removed', robot_id=robot_id)
+
+    # Reset status of tasks that were assigned/in-progress with this robot
+    for tid in affected_tasks:
+        S.status[tid] = 'unassigned'
+        S.event('task_unassigned', task_id=tid, reason=f"Assigned robot {robot_id} was removed")
+
+    refresh_traffic()
+
+    # Re-allocate orphaned tasks to remaining robots if available
+    if S.robots:
+        for tid in affected_tasks:
+            t = S.tasks.get(tid)
+            if t:
+                allocate(t)
+
+    if all(not rob.route for rob in S.robots) and S.running:
+        S.running = False
+        S.event('simulation_paused')
+
+    return snapshot()
+
+@app.patch('/api/robots/{robot_id}')
+@app.post('/api/robots/{robot_id}/update')
+def update_robot(robot_id: str, data: RobotUpdateIn):
+    r = next((rob for rob in S.robots if rob.id == robot_id), None)
+    if not r:
+        raise HTTPException(404, f"Robot {robot_id} not found")
+
+    if data.recharge:
+        r.battery = BATTERY_CAPACITY
+    elif data.battery_pct is not None:
+        r.battery = BATTERY_CAPACITY * (data.battery_pct / 100.0)
+
+    if data.capacity is not None:
+        r.capacity = data.capacity
+
+    S.event('robot_updated', robot_id=robot_id, battery=r.battery, capacity=r.capacity)
+    return snapshot()
+
 @app.post('/api/tasks')
 def add_task(data:TaskIn):
     if not S.robots: raise HTTPException(400,"Add at least one robot before creating a task")
@@ -180,11 +244,46 @@ def add_task(data:TaskIn):
     tid=f"T{len(S.tasks)+1:03d}"; task=Task(tid,p,d,payload=data.payload)
     S.tasks[tid]=task; S.status[tid]='unassigned'; S.event('task_arrived',task={"id":tid,"px":p[0],"py":p[1],"dx":d[0],"dy":d[1],"payload":data.payload})
     allocate(task); return snapshot()
+
+@app.delete('/api/tasks/{task_id}')
+@app.post('/api/tasks/{task_id}/delete')
+def delete_task(task_id: str):
+    if task_id not in S.tasks:
+        raise HTTPException(404, f"Task {task_id} not found")
+
+    # Remove any planned stops or onboard state for this task across all robots
+    for r in S.robots:
+        had_stops = any(s.task_id == task_id for s in r.route)
+        if had_stops:
+            r.route = [s for s in r.route if s.task_id != task_id]
+        if task_id in r.onboard:
+            r.onboard.discard(task_id)
+        if had_stops and not r.route:
+            S.event('robot_idle', robot_id=r.id)
+
+    del S.tasks[task_id]
+    S.status.pop(task_id, None)
+
+    refresh_traffic()
+
+    if all(not r.route for r in S.robots) and S.running:
+        S.running = False
+        S.event('simulation_paused')
+
+    S.event('task_removed', task_id=task_id)
+    return snapshot()
+
 @app.post('/api/simulation/start')
 def start():
     S.running=True
     # Each tick advances every active robot by one traversable graph edge.
     S.event('simulation_started'); return snapshot()
+
+@app.post('/api/simulation/resume')
+def resume():
+    S.running=True
+    S.event('simulation_resumed'); return snapshot()
+
 @app.post('/api/simulation/pause')
 def pause(): S.running=False; S.event('simulation_paused'); return snapshot()
 @app.post('/api/simulation/step')
